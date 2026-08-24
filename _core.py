@@ -50,7 +50,7 @@ def rand_pwd():
 
 def log(msg, level="INFO"):
     ts = datetime.now().strftime("%H:%M:%S")
-    print(f"  [{ts}] [{level}] {msg}")
+    print(f"  [{ts}] [{level}] {msg}", flush=True)
 
 def make_signup_body(email, pwd):
     fp = str(uuid.uuid4())
@@ -196,34 +196,96 @@ def test_key(api_key):
     except: return False
 
 def get_temp_email(s):
+    # 1. Try mail.tm (Fast & reliable REST API)
     try:
-        r = s.get("https://tempmail.id/", proxies=P, timeout=10)
-        m = re.search(r'data-clipboard-text="([^"]+)"', r.text)
-        if m: return m.group(1)
-        r = s.get("https://tempmail.id/index/index", headers={"X-Requested-With": "XMLHttpRequest"}, proxies=P, timeout=10)
-        d = r.json()
-        if "email" in d: return d["email"]
+        r = requests.get("https://api.mail.tm/domains", proxies=P, timeout=8)
+        if r.status_code == 200:
+            domains = r.json().get("hydra:member", [])
+            if domains:
+                domain = domains[0]["domain"]
+                email = f"th_{uuid.uuid4().hex[:10]}@{domain}"
+                pwd = f"P@ss{uuid.uuid4().hex[:8]}"
+                r_acct = requests.post("https://api.mail.tm/accounts", json={"address": email, "password": pwd}, proxies=P, timeout=8)
+                if r_acct.status_code in (200, 201):
+                    r_tok = requests.post("https://api.mail.tm/token", json={"address": email, "password": pwd}, proxies=P, timeout=8)
+                    token = r_tok.json().get("token")
+                    if token:
+                        return email, {"provider": "mailtm", "token": token}
     except Exception as e:
-        log(f"tempmail.id error: {e}", "WARN")
-    return None
+        log(f"mail.tm fallback: {e}", "WARN")
 
-def check_otp(s, email, max_wait=45):
-    name, domain = email.split("@")
+    # 2. Try guerrillamail.com
+    try:
+        r = requests.get("https://api.guerrillamail.com/ajax.php?f=get_email_address", proxies=P, timeout=8)
+        if r.status_code == 200:
+            d = r.json()
+            email = d.get("email_addr")
+            sid = d.get("sid_token")
+            if email and sid:
+                return email, {"provider": "guerrilla", "sid_token": sid}
+    except Exception as e:
+        log(f"guerrillamail fallback: {e}", "WARN")
+
+    # 3. Try tempmail.id
+    try:
+        r = s.get("https://tempmail.id/index/index", headers={"X-Requested-With": "XMLHttpRequest"}, proxies=P, timeout=8)
+        d = r.json()
+        if "email" in d:
+            return d["email"], {"provider": "tempmailid"}
+    except Exception as e:
+        log(f"tempmail.id fallback: {e}", "WARN")
+
+    return None, None
+
+def check_otp(s, email, meta, max_wait=35):
+    provider = meta.get("provider", "tempmailid") if meta else "tempmailid"
     start = time.time()
+
+    if provider == "mailtm":
+        token = meta.get("token")
+        headers = {"Authorization": f"Bearer {token}"}
+        while time.time() - start < max_wait:
+            try:
+                r = requests.get("https://api.mail.tm/messages", headers=headers, proxies=P, timeout=8)
+                if r.status_code == 200:
+                    msgs = r.json().get("hydra:member", [])
+                    for m in msgs:
+                        r_detail = requests.get(f"https://api.mail.tm/messages/{m['id']}", headers=headers, proxies=P, timeout=8)
+                        if r_detail.status_code == 200:
+                            text = r_detail.json().get("text", "") + " " + r_detail.json().get("intro", "") + " " + r_detail.json().get("subject", "")
+                            match = re.search(r'\b(\d{6})\b', text)
+                            if match: return match.group(1)
+            except Exception: pass
+            time.sleep(3)
+        return None
+
+    if provider == "guerrilla":
+        sid = meta.get("sid_token")
+        while time.time() - start < max_wait:
+            try:
+                r = requests.get(f"https://api.guerrillamail.com/ajax.php?f=check_email&seq=0&sid_token={sid}", proxies=P, timeout=8)
+                if r.status_code == 200:
+                    items = r.json().get("list", [])
+                    for item in items:
+                        body = item.get("mail_body", "") + " " + item.get("mail_subject", "") + " " + item.get("mail_excerpt", "")
+                        match = re.search(r'\b(\d{6})\b', body)
+                        if match: return match.group(1)
+            except Exception: pass
+            time.sleep(3)
+        return None
+
+    # Fallback for tempmail.id
+    name, domain = email.split("@")
     while time.time() - start < max_wait:
         try:
             r = s.get(f"https://tempmail.id/index/check?name={name}&domain={domain}",
-                      headers={"X-Requested-With": "XMLHttpRequest"}, proxies=P, timeout=10)
+                      headers={"X-Requested-With": "XMLHttpRequest"}, proxies=P, timeout=8)
             d = r.json()
             items = d if isinstance(d, list) else d.get("data", [])
             for item in items:
                 text = str(item.get("content", item.get("subject", "")))
                 m = re.search(r'\b(\d{6})\b', text)
                 if m: return m.group(1)
-                r2 = s.get(f"https://tempmail.id/index/view?id={item.get('id','')}&name={name}&domain={domain}",
-                           headers={"X-Requested-With": "XMLHttpRequest"}, proxies=P, timeout=10)
-                m2 = re.search(r'\b(\d{6})\b', r2.text)
-                if m2: return m2.group(1)
         except Exception: pass
         time.sleep(3)
     return None
@@ -267,10 +329,10 @@ def enable_free_consent(s):
 def register_one():
     s = requests.Session()
     log("Creating temp email...")
-    email = get_temp_email(s)
-    if not email: return None, "Failed to get temp email"
+    email, meta = get_temp_email(s)
+    if not email: return None, "Failed to get temp email from all providers"
     pwd = rand_pwd()
-    log(f"Email: {email}")
+    log(f"Email ({meta.get('provider','unknown')}): {email}")
 
     log("Loading login page...")
     try: s.get(f"{BASE}/login", headers={"User-Agent": UA}, proxies=P, timeout=10)
@@ -286,7 +348,7 @@ def register_one():
     except Exception as e: return None, f"Signup request failed: {e}"
 
     log("Waiting for OTP email...")
-    otp = check_otp(s, email, max_wait=35)
+    otp = check_otp(s, email, meta, max_wait=35)
     verified = False
     if otp:
         log(f"OTP received: {otp}")
