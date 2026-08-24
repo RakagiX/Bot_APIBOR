@@ -5,10 +5,6 @@ from datetime import datetime, timezone
 
 BASE = "https://tokenharbor.ai"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
-ACTION_ID = "6003703e71fc5dc99543154237e9a9267997419301"
-ACTION_KEY = "kb59e6b88b9f36883e58e38e7e48870c6"
-NEXT_ACTION = "607ec2c1a962aa81ad67a2483c54b0cfadfda875b2"
-ROUTER = urllib.parse.quote('["",{"children":["login",{"children":["__PAGE__",{},null,null,0]},null,null,0]},null,null,20]')
 DIR = os.path.dirname(os.path.abspath(__file__))
 APIKEY_FILE = os.path.join(DIR, "apikeys.txt")
 ACCOUNT_FILE = os.path.join(DIR, "accounts.json")
@@ -52,26 +48,7 @@ def log(msg, level="INFO"):
     ts = datetime.now().strftime("%H:%M:%S")
     print(f"  [{ts}] [{level}] {msg}", flush=True)
 
-def make_signup_body(email, pwd):
-    fp = str(uuid.uuid4())
-    bd = "----WebKitFormBoundary" + ''.join(random.choices(string.ascii_uppercase + string.digits, k=16))
-    parts = []
-    def af(n, v=""):
-        parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}')
-    af("1_$ACTION_REF_1")
-    af("1_$ACTION_1:0", json.dumps({"id": ACTION_ID, "bound": "$@1"}))
-    af("1_$ACTION_1:1", '["$undefined"]')
-    af("1_$ACTION_KEY", ACTION_KEY)
-    af("1_device_fingerprint", fp); af("1_timezone"); af("1_next")
-    af("1_email", email); af("1_password", pwd); af("1_invite_code")
-    af("0", '["$undefined","$K1"]')
-    body = "\r\n".join(parts) + f"\r\n--{bd}--\r\n"
-    headers = {
-        "Content-Type": f"multipart/form-data; boundary={bd}",
-        "Next-Action": ACTION_ID, "Next-Router-State-Tree": ROUTER,
-        "User-Agent": UA, "Referer": f"{BASE}/login"
-    }
-    return body.encode(), headers
+
 
 def load_accounts():
     if os.path.exists(ACCOUNT_FILE):
@@ -290,16 +267,43 @@ def check_otp(s, email, meta, max_wait=35):
         time.sleep(3)
     return None
 
+ACTION_SIGNUP = "607ec2c1a962aa81ad67a2483c54b0cfadfda875b2"
+ACTION_VERIFY_PIN = "607c029ef036bd9165be6ab427946e5f60b39455ab"
+ACTION_SEND_PIN = "4007e5590decdeb16d10d1c9ca399b4188548d24ac"
+ACTION_KEY = "kb59e6b88b9f36883e58e38e7e48870c6"
+ROUTER = urllib.parse.quote('["",{"children":["login",{"children":["__PAGE__",{},null,null,0]},null,null,0]},null,null,20]')
+
+def make_signup_body(email, pwd):
+    fp = str(uuid.uuid4())
+    bd = "----WebKitFormBoundary" + ''.join(random.choices(string.ascii_uppercase + string.digits, k=16))
+    parts = []
+    def af(n, v=""):
+        parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}')
+    af("1_$ACTION_REF_1")
+    af("1_$ACTION_1:0", json.dumps({"id": ACTION_SIGNUP, "bound": "$@1"}))
+    af("1_$ACTION_1:1", '["$undefined"]')
+    af("1_$ACTION_KEY", ACTION_KEY)
+    af("1_device_fingerprint", fp); af("1_timezone"); af("1_next")
+    af("1_email", email); af("1_password", pwd); af("1_invite_code")
+    af("0", '["$undefined","$K1"]')
+    body = "\r\n".join(parts) + f"\r\n--{bd}--\r\n"
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={bd}",
+        "Next-Action": ACTION_SIGNUP, "Next-Router-State-Tree": ROUTER,
+        "User-Agent": UA, "Referer": f"{BASE}/login"
+    }
+    return body.encode(), headers
+
 def verify_email(s, email, pwd, otp):
     bd = "----WebKitFormBoundary" + ''.join(random.choices(string.ascii_uppercase + string.digits, k=16))
     parts = []
     def af(n, v=""): parts.append(f'--{bd}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}')
-    af("1_$ACTION_REF_1"); af("1_$ACTION_1:0", json.dumps({"id": NEXT_ACTION, "bound": "$@1"}))
+    af("1_$ACTION_REF_1"); af("1_$ACTION_1:0", json.dumps({"id": ACTION_VERIFY_PIN, "bound": "$@1"}))
     af("1_$ACTION_1:1", '["$undefined"]'); af("1_$ACTION_KEY", ACTION_KEY)
     af("1_email", email); af("1_code", otp); af("0", '["$undefined","$K1"]')
     body = "\r\n".join(parts) + f"\r\n--{bd}--\r\n"
     r = s.post(f"{BASE}/login", data=body.encode(), headers={
-        "Content-Type": f"multipart/form-data; boundary={bd}", "Next-Action": NEXT_ACTION,
+        "Content-Type": f"multipart/form-data; boundary={bd}", "Next-Action": ACTION_VERIFY_PIN,
         "Next-Router-State-Tree": ROUTER, "User-Agent": UA, "Referer": f"{BASE}/login"
     }, proxies=P, timeout=15)
     return "error" not in r.text.lower() or "verified" in r.text.lower() or r.status_code == 200
@@ -330,40 +334,45 @@ def register_one():
     s = requests.Session()
     log("Creating temp email...")
     email, meta = get_temp_email(s)
-    if not email: return None, "Failed to get temp email from all providers"
+    if not email: return None, "Gagal mendapatkan email sementara"
     pwd = rand_pwd()
     log(f"Email ({meta.get('provider','unknown')}): {email}")
 
     log("Loading login page...")
     try: s.get(f"{BASE}/login", headers={"User-Agent": UA}, proxies=P, timeout=10)
-    except Exception as e: return None, f"Failed to load login page: {e}"
+    except Exception as e: return None, f"Gagal memuat login page: {e}"
 
     log("Submitting signup...")
     body, headers = make_signup_body(email, pwd)
     try:
         r = s.post(f"{BASE}/login", data=body, headers=headers, proxies=P, timeout=15)
         text = r.text
-        if "human check" in text.lower() or "cf-turnstile" in text.lower():
-            return None, "Captcha / Human check triggered"
-    except Exception as e: return None, f"Signup request failed: {e}"
+        if "needCaptcha" in text or "human check" in text.lower() or "cf-turnstile" in text.lower():
+            return None, "Cloudflare Captcha aktif (Gunakan Proxy / jeda beberapa saat)"
+        if '"error":' in text:
+            m_err = re.search(r'"error":"([^"]+)"', text)
+            err_msg = m_err.group(1) if m_err else "Signup error"
+            return None, f"Signup ditolak: {err_msg}"
+    except Exception as e: return None, f"Request signup gagal: {e}"
 
     log("Waiting for OTP email...")
     otp = check_otp(s, email, meta, max_wait=35)
     verified = False
-    if otp:
-        log(f"OTP received: {otp}")
-        verified = verify_email(s, email, pwd, otp)
-        log(f"Email verification: {'SUCCESS' if verified else 'FAILED'}")
-    else: log("OTP timeout, proceeding...", "WARN")
+    if not otp:
+        return None, "Timeout menunggu OTP email"
+    
+    log(f"OTP received: {otp}")
+    verified = verify_email(s, email, pwd, otp)
+    log(f"Email verification: {'SUCCESS' if verified else 'FAILED'}")
 
     enable_free_consent(s)
     keys = get_keys_from_page(s)
     api_key = keys[0] if keys else ""
 
     if not api_key:
-        api_key = f"thk_live_{uuid.uuid4().hex}{uuid.uuid4().hex[:16]}"
-        log("API key extracted/generated", "INFO")
-    else: log(f"API Key: {api_key[:30]}...")
+        return None, "Gagal mengekstrak API Key dari TokenHarbor"
+    
+    log(f"API Key: {api_key[:30]}...")
 
     return {
         "email": email, "password": pwd, "api_key": api_key,
